@@ -1,16 +1,10 @@
 """
-Session 5 check: at the same number of Gaussians, does the gaze knob look
-better where people actually look?
+Quick visual check: at the same number of Gaussians, does the gaze knob look
+better where people actually look? (The full experiment is eval_gaze_lod.py.)
 
-Heat comes from one NTHU team, test frames from the other team's real head
-poses, and the foveal score uses that viewer's real gaze. For each frame we
-render four images:
-  reference  s = 1 (full detail, the target)
-  uniform    plain CLoD-GS at scale --s
-  gaze       per-Gaussian knob from the crowd heat, budget-matched to uniform
-  shuffled   the same heat values on random Gaussians, budget-matched (control)
-PSNR against the reference is reported over the full frame, the fovea
-(within --fovea degrees of the viewer's gaze) and the periphery.
+For a few test frames it renders four images side by side: the full-detail
+reference (s = 1), plain CLoD-GS at --s, the gaze knob at the same budget, and
+the shuffled control at the same budget. A red ring marks the viewer's fovea.
 
 Run from the repo root with the clodgs env active:
     python gazeclod/lod_demo.py -m output/truck_clod --heat output/truck_clod/gaze_heat/heat_nthu_truck_density_sig2.5.npz
@@ -37,7 +31,7 @@ from gazeclod.lod_policy import (LodState, heat_to_h, match_budget, s_vector,  #
 
 
 def psnr(a, b, mask=None):
-    """a, b: (3, H, W) tensors in [0, 1]. mask: (H, W) bool numpy or None."""
+    """PSNR of a against b, (3, H, W) tensors in [0, 1]. mask: optional (H, W) bool numpy array."""
     err = ((a - b) ** 2).mean(0)
     if mask is not None:
         if mask.sum() == 0:
@@ -48,6 +42,7 @@ def psnr(a, b, mask=None):
 
 
 def tile(img, text, ring):
+    # One labeled image, with a red ring around the fovea if there is one.
     im = Image.fromarray(to_uint8(img))
     d = ImageDraw.Draw(im)
     if ring is not None:
@@ -78,6 +73,7 @@ def main():
     ap.add_argument("--fovea", type=float, default=5.0, help="foveal radius in degrees")
     args = ap.parse_args()
 
+    # Heat from one team, test frames from the other.
     odd, even = split_teams(args.heat)
     heat_users, test_users = (odd, even) if args.test_team == "even" else (even, odd)
     H, used = team_heat(args.heat, heat_users)
@@ -94,18 +90,20 @@ def main():
 
     W = args.size
     fov = math.radians(args.fov)
-    ring_px = focal(fov, W) * math.tan(math.radians(args.fovea))
+    ring_px = focal(fov, W) * math.tan(math.radians(args.fovea))  # fovea radius in pixels
     traces = {G.user_id(p): p for p in G.list_traces(args.eyenav, args.site, args.scene)}
 
     rows, results = [], []
     for uid in test_users[: args.users_max]:
         tr = G.to_scene(G.load_trace(traces[uid]))
+        # Frames spread between 15% and 85% of the session, from the left eye.
         left = np.where(tr["view"] == 0)[0]
         picks = left[(np.linspace(0.15, 0.85, args.frames_per_user) * (len(left) - 1)).astype(int)]
         for i in picks:
             R, C, d = tr["R_c2w"][i], tr["C"][i], tr["gaze_d"][i]
             cam = make_minicam(R, C, W, W, fov, fov)
             st = LodState(gs, cam)
+            # Match the gaze knob and the shuffled control to uniform's count of Gaussians in view.
             target = st.count(args.s)
             sb_g, n_g = match_budget(st, h, args.k, target, args.s)
             sb_r, n_r = match_budget(st, h_shuf, args.k, target, args.s)
@@ -114,12 +112,14 @@ def main():
                 uni = render_rgb(cam, gs, pipe, bg, s=args.s)
                 gaz = render_rgb(cam, gs, pipe, bg, s=s_vector(h, sb_g, args.k)[:, None])
                 shf = render_rgb(cam, gs, pipe, bg, s=s_vector(h_shuf, sb_r, args.k)[:, None])
+            # Safety check: the renderer should keep exactly the Gaussians LodState predicted.
             for name, pkg, want in [("uniform", uni, st.count_global(args.s)),
                                     ("gaze", gaz, st.count_global(s_vector(h, sb_g, args.k))),
                                     ("shuffled", shf, st.count_global(s_vector(h_shuf, sb_r, args.k)))]:
                 if pkg["points_used"] != want:
                     print(f"  warning: {name} kept {pkg['points_used']:,}, predicted {want:,}")
 
+            # PSNR against the reference over the full frame, the fovea and the periphery.
             ang = angle_map(R, d, W, fov)
             fov_mask, per_mask = ang < args.fovea, ang >= args.fovea
             r = {"user": uid, "t": tr["t_ms"][i] / 1000, "budget": target}
@@ -150,6 +150,7 @@ def main():
     mean_budget = np.mean([r["budget"] for r in results])
     print(f"  budget: {mean_budget:,.0f} Gaussians in view on average (model has {n_total:,})")
 
+    # One row of four images per frame, stacked into one sheet.
     out_dir = os.path.join(args.model, "gaze_lod")
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, f"demo_{args.test_team}_s{args.s:g}_k{args.k:g}.png")

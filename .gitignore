@@ -15,3 +15,6 @@ screenshots
 assetsold
 data
 training_parameters2.csv
+
+# Report source (kept off GitHub for now)
+report/

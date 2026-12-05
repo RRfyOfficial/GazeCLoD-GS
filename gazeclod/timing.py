@@ -1,21 +1,9 @@
 """
-Render-time test at larger, VR-like image sizes.
+Render-time test at bigger, VR-like image sizes.
 
-The main experiment (eval_gaze_lod.py) renders at 512 x 512, where a big part of every frame's cost
-does not depend on how many Gaussians are drawn. A VR headset renders much bigger images (a Quest Pro
-eye is about 1800 x 1920), so this script checks whether the Gaussians GazeCLoD-GS saves turn into a
-bigger time saving there.
-
-For one moment per NTHU viewer (the middle of their session, heat from the other team as in the main
-experiment), and for every image size and budget s, it times:
-  uniform    plain CLoD-GS at dial s
-  same       GazeCLoD-GS with the same number of Gaussians in view (should take the same time)
-  equal      GazeCLoD-GS with fewer Gaussians in view: the share it needs to match plain CLoD-GS's
-             quality where people look, measured at 512 x 512 in the main experiment (--savings)
-plus "full" (s = 1) as a reference. Each render is timed with CUDA events: --warmup runs, then the
-median of --repeats runs, with the methods interleaved so clock changes hit all of them equally.
-It also times the only extra per-frame work GazeCLoD-GS needs, computing every s_i (the budget
-search is only there to make the comparison fair).
+The main experiment renders at 512 x 512. A VR headset renders much bigger
+images (one Quest Pro eye is about 1800 x 1920), so this checks whether the
+Gaussians GazeCLoD-GS saves turn into time saved there.
 
 Close other GPU programs and keep a laptop plugged in, or the numbers will be noisy.
 Run from the repo root, e.g.:
@@ -49,6 +37,7 @@ SAVINGS = {"truck": "4:0.13,8:0.13,12:0.23,16:0.35", "playroom": "8:0.23,12:0.30
 
 
 def cuda_ms(fn, keep=False):
+    # Time fn on the GPU with CUDA events. keep=True also returns fn's result.
     a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
     a.record()
     out = fn()
@@ -58,13 +47,11 @@ def cuda_ms(fn, keep=False):
 
 
 def screen_work(radii, size):
-    """
-    How much screen the drawn Gaussians cover, from the rasterizer's per-Gaussian radius r (pixels):
-      tiles = sum of (2r/16 + 1)^2, about how many 16x16 tiles each Gaussian touches. The rasterizer
-              blends every Gaussian into every pixel of every tile it touches, so this tracks its work.
-      cover = sum of pi r^2 / pixels, about how many Gaussians lie over an average pixel.
-    """
+    """How much of the screen the drawn Gaussians cover, from each one's radius r in pixels."""
     r = radii[radii > 0].float()
+    # tiles: about how many 16x16 tiles each Gaussian touches, (2r/16 + 1)^2, summed. The rasterizer blends
+    # every Gaussian into every pixel of every tile it touches, so this tracks its work.
+    # cover: total area pi r^2 over the number of pixels, about how many Gaussians lie over an average pixel.
     return float(((2 * r / 16 + 1) ** 2).sum()), float((math.pi * r ** 2).sum() / (size * size))
 
 
@@ -76,6 +63,7 @@ def test_moments(bank, eyenav, site, scene):
         tr = G.to_scene(G.load_trace(traces[uid]))
         rows, _ = fixation_rows(tr, 0.5, 100.0)
         i = int(rows[len(rows) // 2])
+        # Heat from the other team, the same split as the main experiment.
         heat_team = [u for u in bank.users if user_number(u) % 2 != user_number(uid) % 2]
         out.append((uid, i, tr["R_c2w"][i], tr["C"][i], heat_team))
     return out
@@ -92,25 +80,39 @@ def summarize(csv_path, out_md=None):
                for r in g if r["ms"] != "nan"]
         if len(uni) < 2:
             continue
+        # Fit a straight line, time = fixed cost + cost per Gaussian, over all plain CLoD-GS renders at this size.
         n, ms = np.array(uni).T
         b, a = np.polyfit(n, ms, 1)
         lines.append(f"\n### {size} x {size}\n")
         lines.append(f"Plain CLoD-GS render time is about {a:.1f} ms + {b * 1e5:.2f} ms per 100k Gaussians in view "
                      f"(straight-line fit over every uniform render).\n")
-        lines.append("| s | In view, uniform | Uniform ms | Same budget ms | Equal quality: in view | Equal quality ms | Time saved |")
-        lines.append("|---|---|---|---|---|---|---|")
+        lines.append("| s | In view, uniform | Uniform ms | Same budget ms | Same budget: extra time "
+                     "| Equal quality: in view | Equal quality ms | Equal quality: time saved |")
+        lines.append("|---|---|---|---|---|---|---|---|")
         for s in sorted({k[1] for k in by if k[0] == size}):
             def med(pol, col="ms"):
                 g = [float(r[col]) for r in by.get((size, s, pol), []) if r[col] != "nan"]
                 return np.median(g) if g else float("nan")
+
+            def paired(pol):
+                """Median over moments of (this policy's ms / plain CLoD-GS's ms) for the SAME moment and s."""
+                uni = {(r["user"], r["row"]): float(r["ms"]) for r in by.get((size, s, "uniform"), []) if r["ms"] != "nan"}
+                g = [float(r["ms"]) / uni[(r["user"], r["row"])] for r in by.get((size, s, pol), [])
+                     if r["ms"] != "nan" and (r["user"], r["row"]) in uni]
+                return np.median(g) if g else float("nan")
             u, same, eq = med("uniform"), med("same"), med("equal")
             if s == 1:
-                lines.append(f"| 1 (full) | {med('full', 'n_view') / 1e3:.0f}k | {med('full'):.2f} | | | | |")
+                lines.append(f"| 1 (full) | {med('full', 'n_view') / 1e3:.0f}k | {med('full'):.2f} | | | | | |")
                 continue
-            saved = f"{100 * (1 - eq / u):.0f}%" if eq == eq else ""
+            r_same, r_eq = paired("same"), paired("equal")
+            # (x == x) is False only for NaN, so missing numbers become empty cells.
+            extra = f"{100 * (r_same - 1):+.0f}%" if r_same == r_same else ""
+            saved = f"{100 * (1 - r_eq):.0f}%" if r_eq == r_eq else ""
             eq_n = f"{med('equal', 'n_view') / 1e3:.0f}k" if eq == eq else ""
             eq_ms = f"{eq:.2f}" if eq == eq else ""
-            lines.append(f"| {s:g} | {med('uniform', 'n_view') / 1e3:.0f}k | {u:.2f} | {same:.2f} | {eq_n} | {eq_ms} | {saved} |")
+            lines.append(f"| {s:g} | {med('uniform', 'n_view') / 1e3:.0f}k | {u:.2f} | {same:.2f} | {extra} "
+                         f"| {eq_n} | {eq_ms} | {saved} |")
+    # Second table, only for CSVs that logged tile work: why the same count can still take longer.
     if rows and rows[0].get("tiles") not in (None, ""):
         pair = defaultdict(dict)
         for r in rows:
@@ -133,8 +135,9 @@ def summarize(csv_path, out_md=None):
     sv = [float(r["sv_ms"]) for r in rows if r.get("sv_ms") not in (None, "", "nan")]
     if sv:
         lines.append(f"\nComputing every s_i (GazeCLoD-GS's only extra per-frame work): median {np.median(sv):.3f} ms.")
-    lines.append("\nMedians over test moments. 'Time saved' compares the equal-quality GazeCLoD-GS render with plain "
-                 "CLoD-GS at the same s, assuming the 512 x 512 equal-quality share carries over to this size.")
+    lines.append("\nThe ms columns are medians over test moments. 'Extra time' and 'Time saved' are medians of each moment's "
+                 "own ratio to plain CLoD-GS at the same s (paired, these are the numbers to quote). 'Time saved' uses the "
+                 "equal-quality GazeCLoD-GS render and assumes the 512 x 512 equal-quality share carries over to this size.")
     text = "\n".join(lines)
     print(text)
     if out_md:
@@ -144,7 +147,7 @@ def summarize(csv_path, out_md=None):
 
 def main():
     ap = argparse.ArgumentParser(description="Render-time test at larger image sizes (see the top of this file).")
-    ap.add_argument("-m", "--model", required=True)
+    ap.add_argument("-m", "--model", help="trained model folder (not needed with --summary)")
     ap.add_argument("--heat", help="heat .npz with per-user rows, 'a.npz+b.npz' sums files (gaze + head)")
     ap.add_argument("--scene", default="truck")
     ap.add_argument("--site", default="nthu")
@@ -164,10 +167,13 @@ def main():
     args = ap.parse_args()
 
     if args.summary:
-        summarize(args.summary)
+        summarize(args.summary, args.summary.replace(".csv", "_summary.md"))
         return
+    if not args.model:
+        sys.exit("-m is required")
     if not args.heat:
         sys.exit("--heat is required")
+    # Turn "8:0.23,12:0.30" into {8.0: 0.23, 12.0: 0.30}.
     savings = args.savings or SAVINGS.get(args.scene, "")
     savings = {float(a): float(b) for a, b in (p.split(":") for p in savings.split(",") if p)}
 
@@ -176,7 +182,7 @@ def main():
     pipe = lod_pipe()
     bg = torch.zeros(3, device="cuda")
     moments = test_moments(bank, args.eyenav, args.site, args.scene)[: args.max_users or None]
-    h_cache = {}
+    h_cache = {}  # there are only two teams, so each team's h is computed once
     fov = math.radians(args.fov)
 
     out_dir = os.path.join(args.model, "gaze_lod")
@@ -198,18 +204,24 @@ def main():
             h = h_cache[key]
             cam = make_minicam(R, C, size, size, fov, fov)
             st = LodState(gs, cam)
+            # The renders to time for this moment. Each job is (policy, s, s_base, Gaussians in view, knob).
+            # "full" is the full-detail reference (s = 1).
             jobs = [("full", 1.0, 1.0, st.count(1.0), None)]
             for s in args.s:
                 target = st.count(s)
                 sb, n = match_budget(st, h, args.k, target, s)
+                # uniform: plain CLoD-GS at s. same: GazeCLoD-GS with the same number of Gaussians in view.
                 jobs.append(("uniform", s, s, target, None))
                 jobs.append(("same", s, sb, n, s_vector(h, sb, args.k)[:, None]))
+                # equal: GazeCLoD-GS with fewer Gaussians, just enough to match plain CLoD-GS's quality where people look.
                 if s in savings:
                     sb2, n2 = match_budget(st, h, args.k, int(target * (1 - savings[s])), s)
                     jobs.append(("equal", s, sb2, n2, s_vector(h, sb2, args.k)[:, None]))
             times, work = defaultdict(list), {}
             try:
                 with torch.no_grad():
+                    # The jobs take turns inside each repeat, so any change in GPU clock speed hits all of them equally.
+                    # The first --warmup rounds aren't counted, and each job keeps the median of the rest.
                     for rep in range(args.warmup + args.repeats):
                         for j, (pol, s, sb, n, sv) in enumerate(jobs):
                             ms, pkg = cuda_ms(lambda: render_rgb(cam, gs, pipe, bg, s=sv if sv is not None else s), keep=True)
@@ -218,6 +230,8 @@ def main():
                             if rep == args.warmup:  # same Gaussians every repeat, so measure coverage once
                                 work[j] = screen_work(pkg["radii"], size)
                             del pkg
+                    # Time the only extra work GazeCLoD-GS needs each frame: computing every s_i.
+                    # (The budget search exists only to make the comparison fair.)
                     sv_ms = np.median([cuda_ms(lambda: s_vector(h, jobs[-1][2], args.k)) for _ in range(10)])
             except torch.cuda.OutOfMemoryError:
                 print(f"  out of GPU memory at {size} x {size}, skipping this size")

@@ -618,8 +618,8 @@ class GaussianModel:
         # 4. compute LOD mask
         if enable_distance_culling:
             if topk_big is None:
-                # GazeCLoD-GS: virtual_depth_scale may be a per-Gaussian (N,1) tensor. Squeeze the threshold
-                # so the comparison stays elementwise (N,) instead of broadcasting to N x N. Same result for a scalar.
+                # GazeCLoD-GS: virtual_depth_scale can be one value per Gaussian, an (N,1) tensor. Flatten the threshold
+                # to (N,) so each Gaussian is checked against its own threshold, not an N x N grid. One number works as before.
                 _thr = opacity_threshold*virtual_depth_scale
                 if torch.is_tensor(_thr):
                     _thr = _thr.reshape(-1)

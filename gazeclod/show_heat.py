@@ -1,9 +1,9 @@
 """
-Session 4 picture: color the splat by crowd heat and report how concentrated it is.
+Picture of the crowd heat: color the splat by heat and print how concentrated it is.
 
 Run from the repo root with the clodgs env active (one or more heat files):
     python gazeclod/show_heat.py -m output/truck_clod --heat output/truck_clod/gaze_heat/heat_rutgers_truck_density_sig2.5.npz
-Writes <first heat file>_preview.png: normal render on the left, one heat column per file.
+Writes <first heat file>_preview.png: the normal render on the left, then one heat column per file.
 """
 import argparse
 import os
@@ -22,7 +22,7 @@ from gazeclod.common import (base_colors, load_model, lod_pipe, photo_cameras,  
 
 
 def turbo(x):
-    """Polynomial fit of Google's Turbo colormap. x in [0, 1], returns (..., 3)."""
+    """Google's Turbo colormap (blue for cold, red for hot) as a polynomial. x in [0, 1], returns (..., 3)."""
     x = x.clamp(0, 1)
     r = 0.13572138 + x * (4.61539260 + x * (-42.66032258 + x * (132.13108234 + x * (-152.94239396 + x * 59.28637943))))
     g = 0.09140261 + x * (2.19418839 + x * (4.84296658 + x * (-14.18503333 + x * (4.27729857 + x * 2.82956604))))
@@ -31,7 +31,7 @@ def turbo(x):
 
 
 def crowd_heat(npz_path, users=None):
-    """Crowd heat of one file, or of several joined with '+' (summed, e.g. gaze + head mass)."""
+    """Crowd heat of one file, or of several joined with '+' and summed (e.g. gaze + head mass)."""
     parts = npz_path.split("+")
     H, names = None, []
     for p in parts:
@@ -45,7 +45,8 @@ def crowd_heat(npz_path, users=None):
 
 
 def concentration(H):
-    """Fraction of all Gaussians needed to hold 50% and 90% of the total heat."""
+    """Share of all Gaussians needed to hold 50% and 90% of the total heat."""
+    # Sort hottest first and walk down until the running total passes 50% and 90%.
     s = np.sort(H)[::-1]
     c = np.cumsum(s) / s.sum()
     n = len(H)
@@ -53,6 +54,7 @@ def concentration(H):
 
 
 def label(im, text):
+    # White caption on a black bar along the top of the image.
     d = ImageDraw.Draw(im)
     d.rectangle([0, 0, im.width, 20], fill=(0, 0, 0))
     d.text((6, 4), text, fill=(255, 255, 255))
@@ -76,6 +78,7 @@ def main():
     gs, _ = load_model(args.model, args.iteration)
     pipe = lod_pipe()
     bg = torch.zeros(3, device="cuda")
+    # Cold Gaussians are drawn in dark gray, so the hot ones stand out.
     gray = base_colors(gs).mean(1, keepdim=True).expand(-1, 3) * 0.5
 
     columns = []  # (label, per-Gaussian colors)
@@ -88,7 +91,9 @@ def main():
               f"Half of all heat sits on {f50:.2%} of Gaussians, 90% on {f90:.2%}.")
         Ht = torch.tensor(H, device="cuda")
         pos = Ht[Ht > 0]
-        sub = pos[::max(1, pos.numel() // 1_000_000)]
+        sub = pos[::max(1, pos.numel() // 1_000_000)]  # torch.quantile can't take huge tensors
+        # Mass heat spans many orders of magnitude, so it reads better on a log scale. Density heat doesn't.
+        # (In the labels, "stamp" means density heat and "blame" means mass heat.)
         scale = args.scale if args.scale != "auto" else ("linear" if mode == "density" else "log")
         if scale == "log":
             lo, hi = torch.log(torch.quantile(sub, 0.5)), torch.log(torch.quantile(sub, 0.999))
@@ -96,12 +101,14 @@ def main():
             hv[Ht <= 0] = 0
         else:
             hv = (Ht / torch.quantile(sub, 0.99)).clamp(0, 1) ** args.gamma
+        # Blend from gray (no heat) to the Turbo color (hot).
         colors = (1 - hv[:, None]) * gray + hv[:, None] * turbo(hv)
         nice = {"mass": "gaze, blame scoring", "mass_head": "head direction, blame scoring",
                 "mass + mass_head": "what GazeCLoD-GS protects (head + gaze, blame scoring)",
                 "density": "where eyes landed (stamp scoring, size-free)"}.get(mode, mode)
         columns.append((f"{nice}, {len(users)} people, {scale} scale", colors))
 
+    # One row per photo viewpoint: the normal render, then one heat picture per file.
     rows = []
     for cam in photo_cameras(args.model, args.width, ids=args.ids):
         with torch.no_grad():
@@ -115,6 +122,7 @@ def main():
             row.paste(t, (k * t.width, 0))
         rows.append(row)
 
+    # Stack the rows into one sheet.
     sheet = Image.new("RGB", (rows[0].width, sum(r.height for r in rows)))
     y = 0
     for r in rows:

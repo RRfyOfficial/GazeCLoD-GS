@@ -1,24 +1,9 @@
 """
-Load EyeNavGS eye-tracking traces and convert them into the 3DGS / COLMAP
-world frame of the trained splat.
+Load EyeNavGS eye-tracking recordings and move them into the world frame of
+the trained splat.
 
-How the EyeNavGS recorder works (read from their SIBR fork,
-src/core/openxr/OpenXRRdrMode.cpp and OpenXRHMD.cpp):
-
-  1. The per-scene settings (initial quaternion, scale, initial position) are
-     applied inside OpenXR *before* anything is written to the CSV. So the
-     Position / Quaternion / GazePos / GazeQ columns are already in the
-     "render space" the viewer used. We never apply scene_setting.csv again.
-  2. Right before rendering, the viewer flips 180 degrees about X
-     (diag(1,-1,-1)) because OpenXR is +y up / +z backward and 3DGS scenes are
-     +y down / +z forward. Replay mode feeds the CSV pose through the same
-     path, so this flip is the whole mapping from CSV to splat world.
-  3. Gaze rows come from XR_FB_eye_tracking_social in the same play space.
-     The gaze direction is the -Z axis of the gaze quaternion (checked on the
-     data: about 12-19 deg from head-forward, vs about 165 deg for +Z).
-
-Column order differs between sites (Rutgers writes GazePos before GazeQ,
-NTHU the other way round), so everything is read by column name.
+How the mapping works was read from the EyeNavGS recorder code (their SIBR
+fork, src/core/openxr/OpenXRRdrMode.cpp and OpenXRHMD.cpp).
 """
 import csv
 import glob
@@ -26,11 +11,14 @@ import os
 
 import numpy as np
 
-# OpenXR (x right, y up, z back)  ->  3DGS world (x right, y down, z fwd)
+# The recorder already applies each scene's settings (rotation, scale, start position) before writing the CSV,
+# so scene_setting.csv must not be applied again. All that's left is a 180 degree flip about X, from
+# OpenXR (x right, y up, z back) to the 3DGS world (x right, y down, z forward).
 M_FLIP = np.diag([1.0, -1.0, -1.0])
-# OpenGL-style camera axes (look down -Z, y up) -> COLMAP camera axes (look down +Z, y down)
+# OpenGL-style camera axes (look down -Z, y up) to COLMAP camera axes (look down +Z, y down).
 GL_TO_CV = np.diag([1.0, -1.0, -1.0])
 
+# Where each site's CSVs live inside the EyeNavGS download.
 SITES = {
     "nthu": "nthu/{scene}/*_{scene}.csv",
     "rutgers": "rutgers/dataset/{scene}/*_{scene}.csv",
@@ -38,7 +26,7 @@ SITES = {
 
 
 def quat_to_mat(q):
-    """(..., 4) quaternions in x, y, z, w order -> (..., 3, 3) rotation matrices."""
+    """Quaternions (..., 4) in x, y, z, w order to rotation matrices (..., 3, 3)."""
     q = np.asarray(q, dtype=np.float64)
     q = q / np.linalg.norm(q, axis=-1, keepdims=True)
     x, y, z, w = q[..., 0], q[..., 1], q[..., 2], q[..., 3]
@@ -61,26 +49,27 @@ def list_traces(eyenav_root, site, scene):
 
 
 def user_id(path):
+    # File names look like "user12_truck.csv".
     return os.path.basename(path).split("_")[0]
 
 
 def load_trace(path, drop_invalid_gaze=True):
     """
-    Read one participant CSV by column name.
-
-    Returns a dict of numpy arrays, one entry per row (each headset frame has
-    two rows, ViewIndex 0 = left eye, 1 = right eye):
-      view (N,)  fov (N,4) [left, right, down, up] in radians
-      pos (N,3)  quat (N,4) xyzw      eye pose in OpenXR render space
-      gaze_pos (N,3)  gaze_quat (N,4)  gaze pose in the same space
-      t_ms (N,)  time since recording start in milliseconds
-      valid (N,) bool, False when the headset logged no gaze
+    Read one participant's CSV. Returns a dict of numpy arrays with one entry per row:
+      view (N,)                 0 = left eye, 1 = right eye (each headset frame has one row per eye)
+      fov (N, 4)                left, right, down, up angles in radians
+      pos (N, 3), quat (N, 4)   eye pose in the recorder's space, quaternion in x, y, z, w order
+      gaze_pos, gaze_quat       gaze pose in the same space
+      t_ms (N,)                 time since the recording started, in milliseconds
+      valid (N,)                False where the headset logged no gaze
     """
     with open(path, newline="") as f:
         rows = list(csv.DictReader(f))
     if not rows:
         raise ValueError(f"empty trace: {path}")
 
+    # The two sites order their columns differently (Rutgers puts GazePos before GazeQ, NTHU the other
+    # way round), so every column is read by name.
     def col(*names):
         return np.array([[float(r[n]) for n in names] for r in rows], dtype=np.float64)
 
@@ -94,7 +83,7 @@ def load_trace(path, drop_invalid_gaze=True):
         "gaze_quat": col("GazeQX", "GazeQY", "GazeQZ", "GazeQW"),
         "t_ms": col(tcol)[:, 0],
     }
-    # The recorder writes pos (0,0,0) and quat (0,0,0,1) when eye tracking is off.
+    # When eye tracking drops out, the recorder writes position (0, 0, 0) and rotation (0, 0, 0, 1).
     empty = (np.abs(tr["gaze_pos"]).sum(1) == 0) & (np.abs(tr["gaze_quat"][:, :3]).sum(1) == 0)
     tr["valid"] = ~empty
     if drop_invalid_gaze:
@@ -104,22 +93,21 @@ def load_trace(path, drop_invalid_gaze=True):
 
 def to_scene(tr):
     """
-    Map a loaded trace into the splat's world frame.
-
-    Adds:
-      C (N,3)        eye centre in world coords
-      R_c2w (N,3,3)  camera-to-world rotation in COLMAP camera convention
-                     (x right, y down, z forward), ready for 3DGS cameras
-      gaze_o (N,3)   gaze ray origin in world coords
-      gaze_d (N,3)   unit gaze direction in world coords
-      head_fwd (N,3) unit head-forward direction in world coords
+    Move a loaded trace into the splat's world frame. Adds:
+      C (N, 3)          eye centre
+      R_c2w (N, 3, 3)   camera-to-world rotation in COLMAP axes (x right, y down, z forward), ready for 3DGS
+      gaze_o (N, 3)     where the gaze ray starts
+      gaze_d (N, 3)     gaze direction (unit length)
+      head_fwd (N, 3)   the direction the head faces (unit length)
     """
     R_eye = quat_to_mat(tr["quat"])          # OpenXR eye pose, -Z = forward
-    R_gaze = quat_to_mat(tr["gaze_quat"])
+    R_gaze = quat_to_mat(tr["gaze_quat"])    # the gaze rows share the eye pose's space
     out = dict(tr)
     out["C"] = tr["pos"] @ M_FLIP.T
     out["R_c2w"] = M_FLIP @ R_eye @ GL_TO_CV
     out["gaze_o"] = tr["gaze_pos"] @ M_FLIP.T
+    # The gaze points along -Z of the gaze rotation. Checked on the data: -Z sits about 12 to 19 degrees
+    # from head-forward, while +Z sits about 165 degrees away.
     fwd = np.array([0.0, 0.0, -1.0])
     out["gaze_d"] = (M_FLIP @ (R_gaze @ fwd)[..., None])[..., 0]
     out["head_fwd"] = (M_FLIP @ (R_eye @ fwd)[..., None])[..., 0]
@@ -127,12 +115,12 @@ def to_scene(tr):
 
 
 def gaze_in_camera(scene_tr):
-    """Gaze direction in each row's own camera frame (COLMAP convention, +z forward)."""
+    """Gaze direction in each row's own camera frame (COLMAP axes, +z forward)."""
     R_w2c = np.transpose(scene_tr["R_c2w"], (0, 2, 1))
     return np.einsum("nij,nj->ni", R_w2c, scene_tr["gaze_d"])
 
 
 def eccentricity_deg(scene_tr):
-    """Angle between gaze and head-forward per row, in degrees."""
+    """Angle in degrees between the gaze and head-forward, for each row."""
     c = np.clip((scene_tr["gaze_d"] * scene_tr["head_fwd"]).sum(1), -1.0, 1.0)
     return np.degrees(np.arccos(c))

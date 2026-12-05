@@ -1,13 +1,11 @@
 """
-Session 7 figure: side-by-side example frames at the same Gaussian budget.
+Figure: example frames side by side at the same Gaussian budget.
 
-For each chosen test frame (fold:user:row, taken from the results CSV, picked
-because their gains sit at the median rather than being the best ones):
-  full detail (s = 1) | CLoD-GS uniform at s | GazeCLoD-GS at the same budget
-Each panel shows where that viewer was actually looking (red circle, --fovea
-deg) and a zoomed inset of the fovea. Labels give PSNR in the fovea against
-the full-detail render and the number of Gaussians in view.
+Each chosen test frame gets three panels: full detail (s = 1), plain CLoD-GS
+at s, and GazeCLoD-GS at the same budget. A red circle marks where that viewer
+was actually looking, with a zoomed inset of that spot.
 
+Pick frames whose gains sit near the median, not the best ones, so the figure is honest.
 Run from the repo root with the clodgs env active, e.g.:
     python gazeclod/make_examples.py -m output/truck_clod --scene truck --s 16 --frames even:user12:3538 odd:user19:2894 --heat output/truck_clod/gaze_heat/heat_nthu_truck_mass_sig2.5.npz+output/truck_clod/gaze_heat/heat_nthu_truck_mass_head_sig2.5.npz
 Writes <model>/gaze_lod/examples_s<s>_k<k>.png
@@ -38,17 +36,19 @@ def fovea_psnr(img, ref, mask):
 
 
 def panel(img_chw, title, sub, uv, ring, zoom, scale=3):
+    # One labeled image with the gaze circle and a zoomed inset.
     im = Image.fromarray(to_uint8(img_chw))
     W = im.width
     d = ImageDraw.Draw(im)
     if uv is not None:
         u, v = uv
-        # zoomed inset of the fovea, bottom-right corner
+        # Crop a zoom x zoom square around the gaze (kept inside the image) and blow it up 3x.
         x0 = int(min(max(round(u) - zoom // 2, 0), W - zoom))
         y0 = int(min(max(round(v) - zoom // 2, 0), W - zoom))
         inset = im.crop((x0, y0, x0 + zoom, y0 + zoom)).resize((zoom * scale, zoom * scale), Image.NEAREST)
         d.ellipse([u - ring, v - ring, u + ring, v + ring], outline=(255, 40, 40), width=3)
         d.rectangle([x0, y0, x0 + zoom, y0 + zoom], outline=(255, 255, 255), width=1)
+        # Put the inset in the corner away from the gaze, so it never covers what's being compared.
         ix = 6 if u > W / 2 else W - inset.width - 6   # corner opposite the gaze
         iy = 46 if v > W / 2 else W - inset.height - 6
         im.paste(inset, (ix, iy))
@@ -82,15 +82,16 @@ def main():
     pipe = lod_pipe()
     bg = torch.zeros(3, device="cuda")
     W, fov = args.size, math.radians(args.fov)
-    ring = focal(fov, W) * math.tan(math.radians(args.fovea))
+    ring = focal(fov, W) * math.tan(math.radians(args.fovea))  # fovea radius in pixels
     traces = {G.user_id(p): p for p in G.list_traces(args.eyenav, args.site, args.scene)}
-    h_cache = {}
+    h_cache = {}  # one h per fold, since the heat only depends on which team is tested
 
     rows = []
     for spec in args.frames:
+        # Each frame is given as fold:user:row, copied from the results CSV.
         fold, uid, row = spec.split(":")
         row = int(row)
-        parity = 0 if fold == "even" else 1  # tested team; heat comes from the other one
+        parity = 0 if fold == "even" else 1  # the team being tested. The heat comes from the other team.
         heat_team = [u for u in bank.users if user_number(u) % 2 != parity]
         if fold not in h_cache:
             h_cache[fold] = bank.h(heat_team, args.gamma)
@@ -113,11 +114,13 @@ def main():
                  panel(uni, f"CLoD-GS, uniform s = {args.s:g}", f"{target:,} in view | fovea PSNR {p_uni:.1f} dB", uv, ring, args.zoom),
                  panel(ours, f"GazeCLoD-GS (crowd head + gaze, k = {args.k:g})", f"{n:,} in view | fovea PSNR {p_ours:.1f} dB", uv, ring, args.zoom)]
         print(f"{spec}: fovea PSNR uniform {p_uni:.2f}, ours {p_ours:.2f}, in view {target:,} vs {n:,}")
+        # Three panels in a row with a thin white gap.
         strip = Image.new("RGB", (W * 3 + 8, W), "white")
         for j, t in enumerate(tiles):
             strip.paste(t, (j * (W + 4), 0))
         rows.append(strip)
 
+    # Stack one row per frame.
     sheet = Image.new("RGB", (rows[0].width, len(rows) * (W + 4) - 4), "white")
     for i, r in enumerate(rows):
         sheet.paste(r, (0, i * (W + 4)))

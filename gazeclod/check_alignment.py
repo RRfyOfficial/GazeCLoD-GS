@@ -1,16 +1,14 @@
 """
-Session 3 sanity check: does EyeNavGS gaze line up with our trained splat?
+Sanity check: does the EyeNavGS gaze line up with the trained splat?
 
 Renders the splat from one participant's recorded left-eye poses and draws a
-red ring where they were looking (ring radius = 2.5 deg, about the fovea).
-If the views look upright and natural and the rings sit on real things
-(the truck, wheels, signs, plants), the alignment works.
+red ring where they were looking. If the views look upright and the rings sit
+on real things (the truck, wheels, signs, plants), the alignment works.
 
-Run from the repo root, in the terminal where the gazeclod env is active:
+Run from the repo root, in the terminal where the clodgs env is active:
     python gazeclod/check_alignment.py -m output/truck_clod --scene truck --site nthu --user user10
     python gazeclod/check_alignment.py -m output/truck_clod --scene truck --site rutgers --user user102
-
-Writes  <model>/gaze_check/align_<site>_<user>.png
+Writes <model>/gaze_check/align_<site>_<user>.png
 """
 import argparse
 import os
@@ -43,6 +41,7 @@ def main():
     ap.add_argument("--s", type=float, default=1.0, help="CLoD virtual distance scale")
     args = ap.parse_args()
 
+    # Find the participant's recording.
     paths = G.list_traces(args.eyenav, args.site, args.scene)
     if not paths:
         sys.exit(f"No traces found for {args.site}/{args.scene} under {args.eyenav}")
@@ -56,6 +55,7 @@ def main():
     tr = G.to_scene(tr)
     user = G.user_id(paths[0])
 
+    # How far the eyes point away from where the head faces. A few tens of degrees at most is normal.
     ecc = G.eccentricity_deg(tr)
     print(f"{args.site} {user}: {len(tr['view']) // 2} frames, "
           f"gaze-to-head angle median {np.median(ecc):.1f} deg, p95 {np.percentile(ecc, 95):.1f} deg")
@@ -66,8 +66,10 @@ def main():
     bg = torch.zeros(3, device="cuda")
     W = H = args.size
     fov = np.radians(args.fov)
+    # Ring radius in pixels for 2.5 degrees, about the size of the fovea.
     ring = focal(fov, W) * np.tan(np.radians(2.5))
 
+    # Pick evenly spaced moments from the left eye's rows.
     left = np.where(tr["view"] == 0)[0]
     picks = left[np.linspace(0, len(left) - 1, args.frames).astype(int)]
     tiles = []
@@ -78,6 +80,7 @@ def main():
         img = (pkg["render"].clamp(0, 1).permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8)
         im = Image.fromarray(img)
         d = ImageDraw.Draw(im)
+        # Draw the ring and a dot where the gaze lands on screen.
         uv = project_dir(tr["R_c2w"][i], tr["gaze_d"][i], W, H, fov, fov)
         if uv is not None:
             u, v = uv
@@ -89,6 +92,7 @@ def main():
                        f"drawn {used:,} Gaussians", fill=(255, 255, 255))
         tiles.append(im)
 
+    # Lay the frames out three per row.
     cols = 3
     rows = (len(tiles) + cols - 1) // cols
     sheet = Image.new("RGB", (cols * W, rows * H), "black")

@@ -9,12 +9,7 @@ Example (the figure in the README and report):
         --scene playroom=output/playroom_clod/gaze_lod/results_e1.csv
 (^ continues a line in Windows cmd, use ` in PowerShell, or put it all on one line.)
 
-For each scene, every CSV is read and merged (the same frame and policy found twice keeps the
-first copy, so uniform can appear in every file). Series that are missing from a scene are
-skipped. Outputs, next to --out:
-    <out>.png and <out>.pdf   2 rows (where they look, whole frame) x one column per scene
-    <out>_gains.md            median gain vs uniform per scene and budget, Markdown table
-    <out>_gains.tex           the same table for LaTeX (booktabs)
+Writes <out>.png and <out>.pdf (the figure) plus <out>_gains.md and <out>_gains.tex (the gain table).
 """
 import argparse
 import csv
@@ -24,7 +19,7 @@ from collections import defaultdict
 
 import numpy as np
 
-# policy name -> (legend label, color, marker). Order = legend and drawing order.
+# Which policies to draw: (policy name, legend label, color, marker). The order here is the legend order.
 SERIES = [
     ("combo_k{k}", "GazeCLoD-GS (head + gaze)", "#257de0", "o"),
     ("uniform", "CLoD-GS (uniform)", "#f47230", "s"),
@@ -32,6 +27,7 @@ SERIES = [
     ("gaze_k{k}", "Gaze only", "#f2a600", "D"),
     ("shuffled_k{k}", "Shuffled control", "#ee7fac", "v"),
 ]
+# The two rows of the figure: quality where the viewer looks, and over the whole frame.
 REGIONS = [("mse_fov", "PSNR where the viewer looks (dB)"), ("mse_full", "PSNR over the whole frame (dB)")]
 
 
@@ -41,7 +37,8 @@ def psnr(mse):
 
 
 def load(paths):
-    """{policy: {(fold, user, row, s): csv row}} merged over several CSVs, first copy wins."""
+    """Read several CSVs into {policy: {(fold, user, row, s): csv row}}."""
+    # If the same frame and policy shows up in two files, the first copy wins. That way uniform can be in every file.
     data = defaultdict(dict)
     for p in paths:
         with open(p, newline="") as fh:
@@ -65,13 +62,14 @@ def median_curve(data, policy, region, s_list):
 
 
 def in_view_thousands(data, s_list):
-    """x axis: median number of Gaussians CLoD-GS keeps in view at each budget (every policy is matched to it)."""
+    """The x axis: median number of Gaussians CLoD-GS keeps in view at each budget, in thousands."""
+    # Every policy is budget-matched to this count, so one x axis works for all of them.
     return np.array([np.median([float(r["drawn_view"]) for key, r in data["uniform"].items() if key[3] == s]) / 1e3
                      for s in s_list])
 
 
 def gains(data, policy, s):
-    """Paired over frames vs uniform: median PSNR gain where they look and over the whole frame, and win rate."""
+    """Median PSNR gain over uniform on the same frames, where they look and over the whole frame, plus the win rate."""
     d_fov, d_full, wins = [], [], []
     for key, r in data[policy].items():
         u = data["uniform"].get(key)
@@ -87,11 +85,12 @@ def gains(data, policy, s):
 
 def plot(scenes, k, out):
     import matplotlib
-    matplotlib.use("Agg")
+    matplotlib.use("Agg")  # draw to files only, no window
     import matplotlib.pyplot as plt
 
     plt.rcParams.update({"font.size": 11, "axes.spines.top": False, "axes.spines.right": False,
                          "axes.edgecolor": "#888888", "xtick.color": "#555555", "ytick.color": "#555555"})
+    # One column per scene, two rows (where they look, whole frame).
     fig, axes = plt.subplots(2, len(scenes), figsize=(5.6 * len(scenes), 8.2), squeeze=False)
     handles = {}
     for c, (name, data) in enumerate(scenes):
@@ -103,7 +102,7 @@ def plot(scenes, k, out):
             ax.set_axisbelow(True)
             for pol, label, color, marker in SERIES:
                 pol = pol.format(k=f"{k:g}")
-                if pol not in data:
+                if pol not in data:  # policies missing from a scene's CSVs are skipped
                     continue
                 y = median_curve(data, pol, region, s_list)
                 (h,) = ax.plot(x, y, color=color, linewidth=2.5, marker=marker, markersize=8,
@@ -118,6 +117,7 @@ def plot(scenes, k, out):
     n_frames = max(len({key[:3] for key in data["uniform"]}) for _, data in scenes)
     fig.suptitle(f"Same budget, better where people look: median over up to {n_frames} test frames per scene (k = {k:g})",
                  x=0.02, ha="left", fontsize=12)
+    # One shared legend under the whole figure.
     fig.legend(handles.values(), handles.keys(), loc="lower center", ncol=3, frameon=False)
     fig.tight_layout(rect=(0, 0.07, 1, 0.97))
     for ext in ("png", "pdf"):
@@ -126,6 +126,7 @@ def plot(scenes, k, out):
 
 
 def tables(scenes, k, out):
+    # The gain of the main method over plain CLoD-GS, one row per scene and budget, in Markdown and LaTeX.
     pol = f"combo_k{k:g}"
     md = ["| Scene | s | Gaussians in view | Where they look | Whole frame | Wins where they look | Frames |",
           "|---|---|---|---|---|---|---|"]
@@ -141,7 +142,7 @@ def tables(scenes, k, out):
             md.append(f"| {name} | {s:g} | {x:.0f}k | {f:+.1f} dB | {w:+.1f} dB | {win:.0f}% | {n} |")
             tex.append(f"{name} & {s:g} & {x:.0f}k & {f:+.1f} & {w:+.1f} & {win:.0f} & {n} \\\\")
         tex.append(r"\midrule")
-    tex[-1] = r"\bottomrule"
+    tex[-1] = r"\bottomrule"  # the last scene closes the table instead of adding another rule
     tex.append(r"\end{tabular}")
     open(f"{out}_gains.md", "w").write("\n".join(md) + "\n")
     open(f"{out}_gains.tex", "w").write("\n".join(tex) + "\n")
@@ -160,6 +161,7 @@ def main():
 
     scenes = []
     for spec in args.scene:
+        # Each --scene is "name=file.csv,other.csv".
         name, files = spec.split("=", 1)
         data = load(files.split(","))
         if "uniform" not in data:
