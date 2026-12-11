@@ -83,15 +83,19 @@ def gains(data, policy, s):
     return np.median(d_fov), np.median(d_full), 100 * np.mean(wins), len(d_full)
 
 
-def plot(scenes, k, out):
+def plot(scenes, k, out, report=False):
     import matplotlib
     matplotlib.use("Agg")  # draw to files only, no window
     import matplotlib.pyplot as plt
 
-    plt.rcParams.update({"font.size": 11, "axes.spines.top": False, "axes.spines.right": False,
+    # --report draws the smaller version used in the written report: smaller fonts and marks, no title.
+    fonts = {"font.size": 9, "legend.fontsize": 8.5} if report else {"font.size": 11}
+    plt.rcParams.update({**fonts, "axes.spines.top": False, "axes.spines.right": False,
                          "axes.edgecolor": "#888888", "xtick.color": "#555555", "ytick.color": "#555555"})
+    lw, ms, mew = (1.8, 5.5, 1.0) if report else (2.5, 8, 1.5)
     # One column per scene, two rows (where they look, whole frame).
-    fig, axes = plt.subplots(2, len(scenes), figsize=(5.6 * len(scenes), 8.2), squeeze=False)
+    size = (3.5 * len(scenes), 5.6) if report else (5.6 * len(scenes), 8.2)
+    fig, axes = plt.subplots(2, len(scenes), figsize=size, squeeze=False)
     handles = {}
     for c, (name, data) in enumerate(scenes):
         s_list = budgets(data)
@@ -105,8 +109,8 @@ def plot(scenes, k, out):
                 if pol not in data:  # policies missing from a scene's CSVs are skipped
                     continue
                 y = median_curve(data, pol, region, s_list)
-                (h,) = ax.plot(x, y, color=color, linewidth=2.5, marker=marker, markersize=8,
-                               markeredgecolor="white", markeredgewidth=1.5, label=label)
+                (h,) = ax.plot(x, y, color=color, linewidth=lw, marker=marker, markersize=ms,
+                               markeredgecolor="white", markeredgewidth=mew, label=label)
                 handles.setdefault(label, h)
             if r == 0:
                 ax.set_title(name, loc="left", fontweight="bold")
@@ -115,11 +119,12 @@ def plot(scenes, k, out):
             if c == 0:
                 ax.set_ylabel(ylabel)
     n_frames = max(len({key[:3] for key in data["uniform"]}) for _, data in scenes)
-    fig.suptitle(f"Same budget, better where people look: median over up to {n_frames} test frames per scene (k = {k:g})",
-                 x=0.02, ha="left", fontsize=12)
+    if not report:
+        fig.suptitle(f"Same budget, better where people look: median over up to {n_frames} test frames per scene (k = {k:g})",
+                     x=0.02, ha="left", fontsize=12)
     # One shared legend under the whole figure.
     fig.legend(handles.values(), handles.keys(), loc="lower center", ncol=3, frameon=False)
-    fig.tight_layout(rect=(0, 0.07, 1, 0.97))
+    fig.tight_layout(rect=(0, 0.1, 1, 1) if report else (0, 0.07, 1, 0.97))
     for ext in ("png", "pdf"):
         fig.savefig(f"{out}.{ext}", dpi=200)
     print(f"wrote {out}.png and {out}.pdf")
@@ -157,6 +162,7 @@ def main():
                     help="name=results.csv[,more.csv]; repeat for each scene (one figure column each)")
     ap.add_argument("--k", type=float, default=4.0, help="strength whose policies are plotted (combo_k4, head_k4, ...)")
     ap.add_argument("--out", default="output/figures/quality_vs_budget", help="output path without extension")
+    ap.add_argument("--report", action="store_true", help="smaller version with no title, as used in the report")
     args = ap.parse_args()
 
     scenes = []
@@ -171,7 +177,7 @@ def main():
             print(f"{name}: not in these CSVs, skipped: {', '.join(missing)}")
         scenes.append((name.capitalize(), data))
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-    plot(scenes, args.k, args.out)
+    plot(scenes, args.k, args.out, args.report)
     tables(scenes, args.k, args.out)
 
 

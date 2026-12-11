@@ -46,18 +46,20 @@ def ring_gains(data, pol, s):
     return np.array(out)
 
 
-def style(plt):
-    plt.rcParams.update({"font.size": 10.5, "axes.spines.top": False, "axes.spines.right": False,
+def style(plt, report):
+    # --report draws the smaller versions used in the written report: smaller fonts and marks, no titles.
+    fonts = {"font.size": 9, "legend.fontsize": 8.5} if report else {"font.size": 10.5}
+    plt.rcParams.update({**fonts, "axes.spines.top": False, "axes.spines.right": False,
                          "axes.edgecolor": "#888888", "xtick.color": TEXT2, "ytick.color": TEXT2,
                          "axes.labelcolor": TEXT, "text.color": TEXT})
 
 
-def methods_figure(files, s, out, boot):
+def methods_figure(files, s, out, boot, report=False):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    style(plt)
-    fig, axes = plt.subplots(2, 2, figsize=(11, 5.6), sharey=True)
+    style(plt, report)
+    fig, axes = plt.subplots(2, 2, figsize=(7.4, 4.8) if report else (11, 5.6), sharey=True)
     for r, scene in enumerate(files):
         for c, region in enumerate(("fov", "full")):
             ax = axes[r][c]
@@ -72,36 +74,46 @@ def methods_figure(files, s, out, boot):
                 ax.plot([st["lo"], st["hi"]], [y, y], color=TEXT, linewidth=1.2)
                 x = st["median"]
                 lab = "0.0" if abs(x) < 0.05 else f"{x:+.1f}"  # no "-0.0"
+                if report:
+                    lab = lab.replace("-", "\u2212")  # a real minus sign
                 ax.text(x + (0.4 if x >= 0 else -0.4), y + 0.36, lab, va="center",
-                        ha="left" if x >= 0 else "right", fontsize=9, color=TEXT)
+                        ha="left" if x >= 0 else "right", fontsize=7.5 if report else 9, color=TEXT)
             ax.axvline(0, color="#555555", linewidth=1)
             ax.set_yticks(range(len(METHODS)))
             ax.set_yticklabels([m[2] for m in METHODS][::-1])
             if r == 0:
-                ax.set_title(["Where the viewer looks (within 5°)", "Whole frame"][c], loc="left", fontweight="bold")
+                first = "Where people look (within 5°)" if report else "Where the viewer looks (within 5°)"
+                ax.set_title([first, "Whole frame"][c], loc="left", fontweight="bold")
             if r == 1:
-                ax.set_xlabel("Median PSNR gain over plain CLoD-GS (dB)")
+                if report:
+                    ax.set_xlabel("Median PSNR gain over CLoD-GS (dB)", fontsize=8.5)
+                else:
+                    ax.set_xlabel("Median PSNR gain over plain CLoD-GS (dB)")
             ax.text(0.99, 0.04, scene.capitalize(), transform=ax.transAxes, ha="right", va="bottom",
-                    fontsize=11, fontweight="bold", color=TEXT2)
+                    fontsize=9 if report else 11, fontweight="bold", color=TEXT2)
         # Same x range on both rows of a column, so the two scenes compare directly.
     for c in range(2):
         lo = min(axes[r][c].get_xlim()[0] for r in range(2))
         hi = max(axes[r][c].get_xlim()[1] for r in range(2))
         for r in range(2):
             axes[r][c].set_xlim(lo - 0.8, hi + 0.8)
-    fig.suptitle(f"Same number of Gaussians in view, budget s = {s:g}. Bars are medians over 721 test frames per scene, "
-                 "whiskers the 95% range over viewers.", x=0.01, ha="left", fontsize=10.5, color=TEXT2)
-    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    if report:
+        fig.tight_layout()
+    else:
+        fig.suptitle(f"Same number of Gaussians in view, budget s = {s:g}. Bars are medians over 721 test frames per scene, "
+                     "whiskers the 95% range over viewers.", x=0.01, ha="left", fontsize=10.5, color=TEXT2)
+        fig.tight_layout(rect=(0, 0, 1, 0.96))
     fig.savefig(out + "_methods.png", dpi=200)
     print(f"wrote {out}_methods.png")
 
 
-def rings_figure(files, s, out):
+def rings_figure(files, s, out, report=False):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    style(plt)
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.4), sharey=True)
+    style(plt, report)
+    fig, axes = plt.subplots(1, 2, figsize=(7.0, 3.6) if report else (11, 4.4), sharey=True)
+    lw, ms, mew = (1.6, 4.5, 0.8) if report else (2, 7, 1.2)
     x = np.arange(len(RING_LABELS))
     handles = {}
     for c, scene in enumerate(files):
@@ -111,19 +123,22 @@ def rings_figure(files, s, out):
         ax.axhline(0, color="#555555", linewidth=1)
         for pol, tag, label, color, ls in METHODS:
             y = ring_gains(files[scene][tag], pol, float(s))
-            (h,) = ax.plot(x, y, color=color, linestyle=ls, linewidth=2, marker="o", markersize=7,
-                           markeredgecolor="white", markeredgewidth=1.2, label=label)
+            (h,) = ax.plot(x, y, color=color, linestyle=ls, linewidth=lw, marker="o", markersize=ms,
+                           markeredgecolor="white", markeredgewidth=mew, label=label)
             handles.setdefault(label, h)
         ax.set_xticks(x)
         ax.set_xticklabels(RING_LABELS)
         ax.set_xlabel("Distance from where the viewer looks")
         ax.set_title(scene.capitalize(), loc="left", fontweight="bold")
         if c == 0:
-            ax.set_ylabel("Median PSNR gain over plain CLoD-GS (dB)")
-    fig.legend(handles.values(), handles.keys(), loc="lower center", ncol=3, frameon=False)
-    fig.suptitle(f"Where the gain lands, budget s = {s:g} (0 = plain CLoD-GS at the same number of Gaussians in view)",
-                 x=0.01, ha="left", fontsize=10.5, color=TEXT2)
-    fig.tight_layout(rect=(0, 0.12, 1, 0.95))
+            ax.set_ylabel("Median PSNR gain (dB)" if report else "Median PSNR gain over plain CLoD-GS (dB)")
+    fig.legend(handles.values(), handles.keys(), loc="lower center", ncol=2 if report else 3, frameon=False)
+    if report:
+        fig.tight_layout(rect=(0, 0.25, 1, 1))
+    else:
+        fig.suptitle(f"Where the gain lands, budget s = {s:g} (0 = plain CLoD-GS at the same number of Gaussians in view)",
+                     x=0.01, ha="left", fontsize=10.5, color=TEXT2)
+        fig.tight_layout(rect=(0, 0.12, 1, 0.95))
     fig.savefig(out + "_rings.png", dpi=200)
     print(f"wrote {out}_rings.png")
 
@@ -133,14 +148,15 @@ def main():
     ap.add_argument("--s", type=float, default=12.0, help="budget to plot")
     ap.add_argument("--boot", type=int, default=2000, help="bootstrap draws for the whiskers")
     ap.add_argument("--out", default="output/figures/baselines", help="output path without extension")
+    ap.add_argument("--report", action="store_true", help="smaller versions with no titles, as used in the report")
     args = ap.parse_args()
 
     # The results files for each scene, read once.
     files = {scene: {tag: load(f"output/{scene}_clod/gaze_lod/results_{tag}.csv") for tag in ("e5", "e6")}
              for scene in ("truck", "playroom")}
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-    methods_figure(files, args.s, args.out, args.boot)
-    rings_figure(files, args.s, args.out)
+    methods_figure(files, args.s, args.out, args.boot, args.report)
+    rings_figure(files, args.s, args.out, args.report)
 
 
 if __name__ == "__main__":

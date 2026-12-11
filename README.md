@@ -111,11 +111,11 @@ Working this out one Gaussian at a time would be far too slow. The shortcut is t
 \frac{\partial}{\partial c_i} \sum_p w(p)\, C(p) = \sum_p w(p)\, \alpha_i(p)\, T_i(p)
 ```
 
-The renderer can already compute derivatives like this for training, so one backward pass (the gradient step PyTorch runs during training) gives the heat of all ~2 million Gaussians at once.
+The renderer can already compute derivatives like this for training, so one backward pass (the same gradient calculation PyTorch runs during training) gives the heat of all ~2 million Gaussians at once.
 
 ### Adding it all up
 
-Every person counts equally. A person's heat is the average over their glances, and the crowd's heat $H_i$ is the sum over people. I build two versions: one aimed along each person's **gaze**, and one aimed along their **head**'s forward direction (which any headset knows, even without eye tracking). Then I add the two together. Gaze alone does best where people look, head direction alone does best over the whole frame, and the sum stays close to the best of each.
+Every person counts equally. A person's heat is the average over their glances, and the crowd's heat $H_i$ is the sum over people. I build two versions: one aimed along each person's **gaze**, and one aimed along their **head**'s forward direction (which any headset knows, even without eye tracking). Then I add the two together. Gaze alone does best where people look, head direction alone does best over the whole frame on truck, and the sum stays close to the best of each.
 
 Last, the heat is squeezed into $[0, 1]$:
 
@@ -159,7 +159,7 @@ s_{\text{base}}^{*} = \min \left\{ s_{\text{base}} \;:\; N_{\text{view}}(s_{\tex
 
 Raising $s_{\text{base}}$ can only remove Gaussians, since every $s_i$ goes up and every keep test gets harder. So a binary search works: try a value, count, cut the range in half, repeat.
 
-I count only Gaussians in view because the renderer throws away everything outside the view almost for free. My first version matched the total count instead, and GazeCLoD-GS ended up spending its budget on hot Gaussians behind the camera, sometimes drawing 36% fewer Gaussians in view than CLoD-GS. With matching in view, no GazeCLoD-GS frame in any run keeps more Gaussians in view than plain CLoD-GS, the number the renderer actually draws matches with a median ratio of 1.000 to 1.005, and at 512×512 the two take about the same time (within 3%). Bigger images are a different story, see [Render time at VR-like sizes](#render-time-at-vr-like-sizes).
+I count only Gaussians in view because the renderer throws away everything outside the view almost for free. My first version matched the total count instead, and GazeCLoD-GS ended up spending its budget on hot Gaussians behind the camera, sometimes drawing 36% fewer Gaussians in view than CLoD-GS. With matching in view, no GazeCLoD-GS frame in any run keeps more Gaussians in view than plain CLoD-GS, the number the renderer actually draws matches with a median ratio of 1.000 to 1.011 per budget, and at 512×512 the two take about the same time (within 3%). Bigger images are a different story, see [Render time at VR-like sizes](#render-time-at-vr-like-sizes).
 
 ## How I measured quality
 
@@ -176,6 +176,7 @@ I count only Gaussians in view because the renderer throws away everything outsi
 so +3 dB means about half the error and +10 dB means a tenth of it.
 
 - **Statistics:** every gain is paired, the same frame scored with both methods. A viewer's ~30 frames aren't independent, so `stats_people.py` also reports how many of the 24 viewers improve, a 95% range from resampling whole viewers, a sign test, and a pooled gain (the gain of the average error, which the worst frames dominate).
+- **Settings:** picked on truck from about eight variants of the heat and $k$, then locked before running playroom, so playroom is a clean test.
 
 ## Results
 
@@ -189,7 +190,7 @@ Median PSNR gain of GazeCLoD-GS ($k = 4$, gaze + head heat) over plain CLoD-GS w
 | 12 | +8.5 dB | +1.6 dB | +3.8 dB | +2.2 dB |
 | 16 | +6.7 dB | +2.0 dB | +3.2 dB | +0.8 dB |
 
-Where people look, the gain is +3.2 to +8.5 dB, and the whole frame gets better too (+0.8 to +6.9 dB), all with the same number of Gaussians. GazeCLoD-GS wins where people look in 91 to 99% of frames on truck and 85 to 98% on playroom, and all 24 test viewers have a positive median gain at every budget in both scenes. At $s$ = 8 to 16 the 95% ranges over viewers stay between 5.9 and 9.4 dB on truck and between 2.8 and 4.6 dB on playroom. LPIPS and SSIM agree: at $s = 16$, LPIPS where people look drops from 0.021 to 0.007 on truck and from 0.017 to 0.011 on playroom (lower is better), and SSIM there rises from 0.94 to 0.98 and from 0.94 to 0.97.
+Where people look, the gain is +3.2 to +8.5 dB, and the whole frame gets better too (+0.8 to +6.9 dB), all with the same number of Gaussians. GazeCLoD-GS wins where people look in 91 to 99% of frames on truck and 85 to 98% on playroom, and all 24 test viewers have a positive median gain at every budget in both scenes. At $s$ = 8 to 16 the 95% ranges over viewers stay between 5.9 and 9.4 dB on truck and between 2.8 and 4.6 dB on playroom. LPIPS and SSIM agree: at $s = 16$, LPIPS where people look drops from 0.021 to 0.007 on truck and from 0.017 to 0.011 on playroom (lower is better), and SSIM there rises from 0.94 to 0.98 and from 0.94 to 0.97, while whole-frame SSIM rises from 0.864 to 0.906 on truck and from 0.955 to 0.960 on playroom.
 
 ![Quality vs budget](assets/quality_vs_budget.png)
 
@@ -201,7 +202,7 @@ On truck, heat from 6 people already gives about 90% of the gain from all 12, an
 
 The cost is one extra number per Gaussian: +9.4 MB on truck's 594 MB model (+1.6%) as a 32-bit float, or +0.4% as a single byte. Building a heat file takes about 3 to 4 minutes per scene on a laptop RTX 4070. Working out every $s_i$ takes about 0.1 ms per frame.
 
-There is one weak spot. At the tightest playroom budget ($s = 16$, about 16% of the Gaussians kept on average) the median frame still improves, but a minority of frames lose a lot of the room outside the hot areas. Those frames drag the whole-frame PSNR averaged over all frames down from 28.3 to 24.6 dB (a pooled gain of −3.7 dB, and −0.6 dB at $s = 12$), and whole-frame LPIPS goes from 0.046 to 0.060. A gentler $k = 2$ avoids this, and so does the crowd + photo blend [below](#crowd-heat-plus-photo-importance-exploratory).
+There is one weak spot. At the tightest playroom budget ($s = 16$, about 16% of the Gaussians kept on average) the median frame still improves, but a minority of frames lose a lot of the room outside the hot areas. Those frames drag the whole-frame PSNR averaged over all frames down from 28.3 to 24.6 dB (a pooled gain of −3.7 dB, and −0.6 dB at $s = 12$), and whole-frame LPIPS goes from 0.045 to 0.060. A gentler $k = 2$ avoids this, and so does the crowd + photo blend [below](#crowd-heat-plus-photo-importance-exploratory).
 
 ![Example frames: full detail, plain CLoD-GS, GazeCLoD-GS](assets/truck_examples.jpg)
 
@@ -252,7 +253,7 @@ The main experiment renders 512×512 images, but a VR headset renders much bigge
 
 At 512×512 the two take about the same time, and the equal-quality version is 3 to 8% faster. As the image grows, GazeCLoD-GS gets slower than plain CLoD-GS at the same count, and at 2048×2048 the equal-quality time saving is gone. The reason is that counting Gaussians stops being a fair measure of cost at high resolution. Most of the time then goes into blending pixels: on truck, every 100k Gaussians in view cost plain CLoD-GS about 1.2 ms at 512×512 and 3.6 ms at 2048×2048. So a Gaussian that covers more of the screen costs more.
 
-To check that this is what happens, a second timing run (`--tag cover`) also records how many 16×16 pixel tiles the drawn Gaussians touch. The renderer blends every Gaussian into every tile it touches, so this tile count tracks its real workload. The times in this table come from that second run, so they can differ from the first table by about a percentage point.
+To check that this is what happens, a second timing run (`--tag cover`) also records how many 16×16 pixel tiles the drawn Gaussians touch. The renderer blends every Gaussian into every tile it touches, so this tile count tracks its real workload. Its times come from that second run, so they can differ from the first table by about a percentage point.
 
 | Budget $s$ | Truck: extra tile work | Truck: extra time at 2048×2048 | Playroom: extra tile work | Playroom: extra time at 2048×2048 |
 |---|---|---|---|---|
@@ -263,6 +264,15 @@ To check that this is what happens, a second timing run (`--tag cover`) also rec
 | 16 | +42% | +12% | +63% | +19% |
 
 With the same number of Gaussians in view, the Gaussians GazeCLoD-GS keeps touch up to 42% more tiles on truck and 63% more on playroom, and the gap grows as the budget tightens, just like the extra time. At 512×512 the extra tile work (up to 35% on truck and 56% on playroom) barely shows up in the time (at most +2% and +4.5%), because the fixed part of each frame dominates. So the Gaussians GazeCLoD-GS keeps really are bigger on screen. That fits how the heat works: the blending-share score gives the most credit to Gaussians that fill a lot of each glance, and those tend to be big. A natural next step is to set the budget by how much of the screen the Gaussians cover instead of how many there are, or to divide each Gaussian's heat by its size.
+
+## Limitations
+
+- I tested two of the 12 EyeNavGS scenes, with crowds from one recording site. Every scene needs its own CLoD-GS training (about 1 hour 40 minutes on my laptop), so I picked two scenes that are as different as possible.
+- There's no user study. Every score compares against the full-detail render, not against what people actually notice.
+- The gaze was recorded at full detail. With blurrier surroundings in a live system, people might look somewhere else.
+- I measured single frames, not flicker or popping over time. The demo video is the only check over time.
+- The heat is one fixed number per Gaussian, so parts nobody explored get no help, and each new scene needs a recorded crowd first (photo importance is the fallback).
+- I measured quality at 512×512, and at headset resolution GazeCLoD-GS isn't faster ([see above](#render-time-at-vr-like-sizes)).
 
 ## What's in this repo
 
@@ -359,7 +369,7 @@ python gazeclod/stats_people.py output/truck_clod/gaze_lod/results_e6.csv --pair
 python gazeclod/plot_baselines.py --out assets/baselines
 ```
 
-**5. Make the figures and the video**, using the same `--heat` value as step 4 in place of `<heat>`. The first command makes the quality-vs-budget chart and the gain table. It only needs the CSVs, so it runs without a GPU. List several CSVs for a scene with commas, and add one `--scene` per scene.
+**5. Make the figures and the video**, using the same `--heat` value as step 4 in place of `<heat>`. The first command makes the quality-vs-budget chart and the gain table. It only needs the CSVs, so it runs without a GPU. List several CSVs for a scene with commas, and add one `--scene` per scene. Adding `--report` to this script or to `plot_baselines.py` draws smaller versions without titles, sized for a printed page.
 
 ```bash
 python gazeclod/plot_results.py --scene truck=output/truck_clod/gaze_lod/results_main.csv
